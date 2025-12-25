@@ -1,0 +1,928 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken,
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  query, 
+  onSnapshot, 
+  deleteDoc, 
+  doc, 
+  setDoc,
+  getDoc,
+  serverTimestamp, 
+  orderBy 
+} from 'firebase/firestore';
+import { 
+  Activity, 
+  Dog, 
+  MapPin, 
+  Clock, 
+  CheckCircle, 
+  Plus, 
+  Trash2, 
+  BarChart2, 
+  Calendar,
+  AlertCircle,
+  Award,
+  BookOpen,
+  Image as ImageIcon,
+  ExternalLink,
+  Download,
+  Settings,
+  User,
+  Shield
+} from 'lucide-react';
+
+// --- Firebase Configuration & Initialization ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Components ---
+
+// Simple Card Component
+const Card = ({ children, className = "" }) => (
+  <div className={`bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden ${className}`}>
+    {children}
+  </div>
+);
+
+// Stat Component
+const Stat = ({ icon: Icon, label, value, color = "blue" }) => (
+  <Card className="p-4 flex items-center space-x-4">
+    <div className={`p-3 rounded-full bg-${color}-100 text-${color}-600`}>
+      <Icon size={24} />
+    </div>
+    <div>
+      <p className="text-sm text-slate-500 font-medium">{label}</p>
+      <p className="text-2xl font-bold text-slate-800">{value}</p>
+    </div>
+  </Card>
+);
+
+// Progress Bar
+const ProgressBar = ({ value, max, color = "blue" }) => {
+  const percentage = Math.min(100, Math.max(0, (value / max) * 100));
+  return (
+    <div className="w-full bg-slate-100 rounded-full h-2.5">
+      <div 
+        className={`bg-${color}-500 h-2.5 rounded-full transition-all duration-500`} 
+        style={{ width: `${percentage}%` }}
+      ></div>
+    </div>
+  );
+};
+
+// --- Main App Component ---
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState({ dogName: '', handlerName: '', breed: '' });
+  const [skills, setSkills] = useState([]);
+  const [sessions, setSessions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState('dashboard'); // dashboard, skills, log, history, settings
+  const [selectedSkill, setSelectedSkill] = useState(null);
+
+  // Auth Initialization
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // Data Fetching
+  useEffect(() => {
+    if (!user) return;
+
+    // Fetch Profile
+    const profileRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'main');
+    const unsubscribeProfile = onSnapshot(profileRef, (doc) => {
+        if (doc.exists()) {
+            setProfile(doc.data());
+        }
+    });
+
+    // Fetch Skills
+    const skillsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'skills');
+    const unsubscribeSkills = onSnapshot(skillsRef, (snapshot) => {
+      const skillsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setSkills(skillsData);
+    }, (error) => console.error("Error fetching skills:", error));
+
+    // Fetch Sessions
+    const sessionsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'sessions');
+    const unsubscribeSessions = onSnapshot(sessionsRef, (snapshot) => {
+      const sessionsData = snapshot.docs.map(doc => ({ 
+        id: doc.id, 
+        ...doc.data(),
+        // Convert timestamp to Date object for easier handling
+        date: doc.data().createdAt?.toDate() || new Date()
+      }));
+      // Sort in memory to avoid index requirements
+      sessionsData.sort((a, b) => b.date - a.date);
+      setSessions(sessionsData);
+      setLoading(false);
+    }, (error) => console.error("Error fetching sessions:", error));
+
+    return () => {
+      unsubscribeProfile();
+      unsubscribeSkills();
+      unsubscribeSessions();
+    };
+  }, [user]);
+
+  // Derived State
+  const totalHours = useMemo(() => {
+    return (sessions.reduce((acc, curr) => acc + (parseInt(curr.duration) || 0), 0) / 60).toFixed(1);
+  }, [sessions]);
+
+  // Filter out legacy "bulk" sessions from the "Recent Activity" list so they don't clog the view
+  const recentSessions = useMemo(() => {
+    return sessions.filter(s => !s.isLegacy).slice(0, 5);
+  }, [sessions]);
+
+  // Helper: Get skill name by ID
+  const getSkillName = (id) => skills.find(s => s.id === id)?.name || "Unknown Skill";
+
+  // --- Views ---
+
+  const DashboardView = () => (
+    <div className="space-y-6 animate-in fade-in duration-500">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-800">
+            {profile.dogName ? `${profile.dogName}'s Progress` : 'Training Overview'}
+          </h2>
+          {profile.handlerName && <p className="text-sm text-slate-500">Handler: {profile.handlerName}</p>}
+        </div>
+        <button 
+          onClick={() => setView('log')}
+          className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg flex items-center shadow-md transition-colors w-full md:w-auto justify-center"
+        >
+          <Plus size={18} className="mr-2" />
+          Log Session
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <Stat icon={Clock} label="Total Hours" value={totalHours} color="indigo" />
+        <Stat icon={CheckCircle} label="Total Sessions" value={sessions.length} color="emerald" />
+        <Stat icon={BookOpen} label="Skills Tracked" value={skills.length} color="amber" />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card className="p-6">
+          <h3 className="text-lg font-semibold text-slate-800 mb-4 flex items-center">
+            <Activity size={20} className="mr-2 text-indigo-500" />
+            Recent Activity
+          </h3>
+          {recentSessions.length === 0 ? (
+            <div className="text-center py-8 text-slate-400">
+              <p>No recent sessions.</p>
+              <button onClick={() => setView('log')} className="text-indigo-600 hover:underline mt-2 text-sm">Start Training</button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {recentSessions.map(session => (
+                <div key={session.id} className="flex items-start p-3 hover:bg-slate-50 rounded-lg transition-colors border border-transparent hover:border-slate-100">
+                  <div className={`mt-1 w-2 h-2 rounded-full mr-3 ${
+                    session.rating >= 4 ? 'bg-emerald-500' : session.rating >= 3 ? 'bg-amber-500' : 'bg-red-500'
+                  }`}></div>
+                  <div className="flex-1">
+                    <div className="flex justify-between">
+                      <h4 className="font-medium text-slate-900">{getSkillName(session.skillId)}</h4>
+                      <span className="text-xs text-slate-400">{session.date.toLocaleDateString()}</span>
+                    </div>
+                    <div className="flex items-center text-sm text-slate-500 mt-1 space-x-3">
+                      <span className="flex items-center"><Clock size={12} className="mr-1" /> {session.duration}m</span>
+                      <span className="flex items-center"><MapPin size={12} className="mr-1" /> {session.location}</span>
+                      {session.mediaUrl && <span className="flex items-center text-indigo-500"><ImageIcon size={12} className="mr-1" /> Media</span>}
+                    </div>
+                    {session.notes && <p className="text-xs text-slate-600 mt-2 bg-slate-50 p-2 rounded">{session.notes}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-6">
+          <h3 className="text-lg font-semibold text-slate-800 mb-4 flex items-center">
+            <Award size={20} className="mr-2 text-amber-500" />
+            Top Skills Focus
+          </h3>
+          {skills.length === 0 ? (
+            <div className="text-center py-8 text-slate-400">
+              <p>Add skills to track your progress.</p>
+              <button onClick={() => setView('skills')} className="text-indigo-600 hover:underline mt-2 text-sm">Add Skills</button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {skills.slice(0, 5).map(skill => {
+                const skillSessions = sessions.filter(s => s.skillId === skill.id);
+                const count = skillSessions.length;
+                return (
+                  <div key={skill.id}>
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="font-medium text-slate-700">{skill.name}</span>
+                      <span className="text-slate-500">{count} sessions</span>
+                    </div>
+                    <ProgressBar value={count} max={10} color={skill.category === 'Task' ? 'indigo' : 'emerald'} />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+
+  const SkillsView = () => {
+    const [newSkillName, setNewSkillName] = useState('');
+    const [newSkillCategory, setNewSkillCategory] = useState('Obedience');
+    const [importing, setImporting] = useState(false);
+
+    const handleAddSkill = async (e) => {
+      e.preventDefault();
+      if (!newSkillName.trim() || !user) return;
+      try {
+        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'skills'), {
+          name: newSkillName,
+          category: newSkillCategory,
+          createdAt: serverTimestamp()
+        });
+        setNewSkillName('');
+      } catch (err) {
+        console.error("Error adding skill:", err);
+      }
+    };
+
+    const handleDeleteSkill = async (id) => {
+      if(window.confirm("Delete this skill and all its history?")) {
+        try {
+            await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'skills', id));
+        } catch(err) {
+            console.error("Error deleting", err);
+        }
+      }
+    }
+
+    const importMySkills = async () => {
+      if (!user) return;
+      setImporting(true);
+      const mySkills = [
+        { name: 'Acoustic & Behavior Disruption', category: 'Task' },
+        { name: 'Physiological Grounding', category: 'Task' },
+        { name: 'Proxemic Management (Cover)', category: 'Task' },
+        { name: 'Person Location', category: 'Task' },
+        { name: 'Medication Reminders', category: 'Task' },
+        { name: 'Orbit / Circle', category: 'Obedience' },
+        { name: 'Switching', category: 'Obedience' },
+        { name: 'Auto Sit', category: 'Obedience' },
+        { name: 'On Leash Commands', category: 'Obedience' },
+        { name: 'Off Leash Commands', category: 'Obedience' },
+        { name: 'AKC CGC Prep', category: 'Obedience' },
+      ];
+
+      for (const skill of mySkills) {
+        // Check if exists roughly
+        const exists = skills.some(s => s.name === skill.name);
+        if (!exists) {
+           await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'skills'), {
+             ...skill,
+             createdAt: serverTimestamp()
+           });
+        }
+      }
+      setImporting(false);
+    }
+
+    return (
+      <div className="space-y-6 animate-in fade-in duration-500">
+        <h2 className="text-2xl font-bold text-slate-800">Skill Library</h2>
+        
+        {skills.length === 0 && (
+          <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-6 text-center">
+            <h3 className="text-indigo-900 font-semibold mb-2">Start Fast!</h3>
+            <p className="text-indigo-700 mb-4 text-sm">Tap below to load your custom portfolio (Grounding, Disruption, etc.)</p>
+            <button 
+              onClick={importMySkills}
+              disabled={importing}
+              className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 shadow-sm flex items-center mx-auto"
+            >
+              {importing ? 'Loading...' : <><Download size={18} className="mr-2"/> Load Standard Skills</>}
+            </button>
+          </div>
+        )}
+
+        <Card className="p-6">
+          <form onSubmit={handleAddSkill} className="flex flex-col md:flex-row gap-4 items-end">
+            <div className="flex-1 w-full">
+              <label className="block text-sm font-medium text-slate-700 mb-1">New Skill Name</label>
+              <input 
+                type="text" 
+                value={newSkillName}
+                onChange={(e) => setNewSkillName(e.target.value)}
+                placeholder="e.g. Orbit, DPT, Tuck"
+                className="w-full rounded-lg border-slate-300 border p-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+              />
+            </div>
+            <div className="w-full md:w-48">
+              <label className="block text-sm font-medium text-slate-700 mb-1">Category</label>
+              <select 
+                value={newSkillCategory}
+                onChange={(e) => setNewSkillCategory(e.target.value)}
+                className="w-full rounded-lg border-slate-300 border p-2 bg-white"
+              >
+                <option value="Obedience">Obedience</option>
+                <option value="Public Access">Public Access</option>
+                <option value="Task">Task Work</option>
+                <option value="Medical Alert">Medical Alert</option>
+              </select>
+            </div>
+            <button 
+              type="submit"
+              disabled={!newSkillName.trim()}
+              className="w-full md:w-auto bg-indigo-600 text-white px-6 py-2 rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              Add
+            </button>
+          </form>
+        </Card>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {skills.map(skill => (
+            <Card key={skill.id} className="p-4 hover:shadow-md transition-shadow group">
+              <div className="flex justify-between items-start">
+                <div>
+                  <h3 className="font-semibold text-lg text-slate-800">{skill.name}</h3>
+                  <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium mt-1 ${
+                    skill.category === 'Task' ? 'bg-indigo-100 text-indigo-700' :
+                    skill.category === 'Medical Alert' ? 'bg-red-100 text-red-700' :
+                    skill.category === 'Public Access' ? 'bg-emerald-100 text-emerald-700' :
+                    'bg-slate-100 text-slate-700'
+                  }`}>
+                    {skill.category}
+                  </span>
+                </div>
+                <button 
+                    onClick={() => handleDeleteSkill(skill.id)}
+                    className="text-slate-300 group-hover:text-slate-400 hover:text-red-500 p-1 transition-colors"
+                >
+                    <Trash2 size={16} />
+                </button>
+              </div>
+              <div className="mt-4 pt-4 border-t border-slate-100 flex justify-between text-sm text-slate-500">
+                <span>Sessions: {sessions.filter(s => s.skillId === skill.id).length}</span>
+              </div>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const LogSessionView = () => {
+    const [formData, setFormData] = useState({
+      skillId: '',
+      duration: '15',
+      location: 'Home',
+      distraction: 'Low',
+      rating: '3',
+      notes: '',
+      mediaUrl: ''
+    });
+    const [saving, setSaving] = useState(false);
+
+    const handleSubmit = async (e) => {
+      e.preventDefault();
+      if (!formData.skillId || !user) return;
+      
+      setSaving(true);
+      try {
+        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'sessions'), {
+          ...formData,
+          createdAt: serverTimestamp()
+        });
+        setSaving(false);
+        setView('dashboard');
+      } catch (err) {
+        console.error("Error logging session:", err);
+        setSaving(false);
+      }
+    };
+
+    if (skills.length === 0) {
+      return (
+        <div className="text-center py-12">
+          <Dog size={48} className="mx-auto text-slate-300 mb-4" />
+          <h3 className="text-lg font-medium text-slate-900">No Skills Defined</h3>
+          <p className="text-slate-500 mb-6">You need to add some skills before you can log a session.</p>
+          <button 
+            onClick={() => setView('skills')}
+            className="bg-indigo-600 text-white px-6 py-2 rounded-lg hover:bg-indigo-700"
+          >
+            Go to Skill Library
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="max-w-2xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500">
+        <div className="flex items-center mb-6">
+            <button onClick={() => setView('dashboard')} className="mr-4 text-slate-500 hover:text-slate-800">
+                &larr; Back
+            </button>
+            <h2 className="text-2xl font-bold text-slate-800">Log Training Session</h2>
+        </div>
+
+        <Card className="p-6 md:p-8">
+          <form onSubmit={handleSubmit} className="space-y-6">
+            
+            {/* Skill Selection */}
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">What did you work on?</label>
+              <select 
+                required
+                className="w-full p-3 rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                value={formData.skillId}
+                onChange={e => setFormData({...formData, skillId: e.target.value})}
+              >
+                <option value="">Select a Skill...</option>
+                {skills.map(s => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Duration */}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Duration (minutes)</label>
+                <input 
+                  type="number" 
+                  min="1"
+                  className="w-full p-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  value={formData.duration}
+                  onChange={e => setFormData({...formData, duration: e.target.value})}
+                />
+              </div>
+
+              {/* Location */}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Environment</label>
+                <select 
+                  className="w-full p-3 rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                  value={formData.location}
+                  onChange={e => setFormData({...formData, location: e.target.value})}
+                >
+                  <option value="Home">Home (Low Distraction)</option>
+                  <option value="Backyard">Backyard</option>
+                  <option value="Neighborhood">Neighborhood Walk</option>
+                  <option value="Group Class">Group Class / Pack Walk</option>
+                  <option value="Park">Park</option>
+                  <option value="Pet Friendly Store">Pet Friendly Store</option>
+                  <option value="Grocery Store">Grocery Store (PA)</option>
+                  <option value="Restaurant">Restaurant (PA)</option>
+                  <option value="Medical Setting">Medical Setting</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Distraction Level */}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Distraction Level</label>
+                <div className="flex gap-2">
+                  {['Low', 'Medium', 'High'].map(level => (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => setFormData({...formData, distraction: level})}
+                      className={`flex-1 py-2 rounded-lg border text-sm font-medium transition-colors ${
+                        formData.distraction === level 
+                          ? 'bg-slate-800 text-white border-slate-800' 
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {level}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Success Rating */}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Success Rating (1-5)</label>
+                <div className="flex gap-2">
+                    {[1, 2, 3, 4, 5].map(rating => (
+                        <button
+                        key={rating}
+                        type="button"
+                        onClick={() => setFormData({...formData, rating: rating})}
+                        className={`flex-1 py-2 rounded-lg border font-bold transition-colors ${
+                            formData.rating == rating 
+                            ? rating >= 4 ? 'bg-emerald-600 text-white border-emerald-600' : rating === 3 ? 'bg-amber-500 text-white border-amber-500' : 'bg-red-500 text-white border-red-500'
+                            : 'bg-white text-slate-400 border-slate-200 hover:bg-slate-50'
+                        }`}
+                        >
+                        {rating}
+                        </button>
+                    ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Media Link */}
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Photo / Video Link (Optional)</label>
+              <div className="flex">
+                <span className="inline-flex items-center px-3 rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 text-slate-500 text-sm">
+                  <ExternalLink size={16} />
+                </span>
+                <input 
+                  type="url"
+                  className="w-full p-3 rounded-r-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  placeholder="https://photos.google.com/..."
+                  value={formData.mediaUrl}
+                  onChange={e => setFormData({...formData, mediaUrl: e.target.value})}
+                />
+              </div>
+              <p className="text-xs text-slate-400 mt-1">Paste a link to Google Photos, iCloud, YouTube, or Instagram.</p>
+            </div>
+
+            {/* Notes */}
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Training Notes</label>
+              <textarea 
+                rows="3"
+                className="w-full p-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none"
+                placeholder="What went well? What needs work? Specific triggers encountered?"
+                value={formData.notes}
+                onChange={e => setFormData({...formData, notes: e.target.value})}
+              ></textarea>
+            </div>
+
+            <button 
+              type="submit" 
+              disabled={saving}
+              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-lg shadow-md transition-all disabled:opacity-70 flex justify-center items-center"
+            >
+              {saving ? 'Saving...' : 'Log Session'}
+            </button>
+          </form>
+        </Card>
+      </div>
+    );
+  };
+
+  const SettingsView = () => {
+    const [editProfile, setEditProfile] = useState({...profile});
+    const [saving, setSaving] = useState(false);
+    const [importing, setImporting] = useState(false);
+
+    const handleSave = async () => {
+        setSaving(true);
+        try {
+            await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'main'), editProfile);
+            setProfile(editProfile);
+        } catch(err) {
+            console.error(err);
+        }
+        setSaving(false);
+    };
+
+    const importMartiniLegacy = async () => {
+        if(!window.confirm("Import 120 hours of legacy history for Martini? This will add historical entries.")) return;
+        setImporting(true);
+        
+        const legacyEntries = [
+            { skillName: "Formal Obedience (PetSmart)", category: "Obedience", duration: 18 * 60, notes: "Legacy: Beginner, Intermediate, Advanced courses." },
+            { skillName: "Supervised Clinical Training (VFR)", category: "Task", duration: 24 * 60, notes: "Legacy: VFR Basic Course & Integration." },
+            { skillName: "Operational Maintenance", category: "Obedience", duration: 30 * 60, notes: "Legacy: Daily drills and impulse control." },
+            { skillName: "Public Access Mastery", category: "Public Access", duration: 48 * 60, notes: "Legacy: Malls, Disneyland, Dining." },
+        ];
+
+        try {
+            // Update profile first if empty
+            if (!profile.dogName) {
+                const newProfile = { dogName: 'Martini', breed: 'Miniature Schnauzer', handlerName: 'Carlos Martinez' };
+                await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'main'), newProfile);
+                setProfile(newProfile);
+                setEditProfile(newProfile);
+            }
+
+            // Create placeholder skills if they don't exist so we can link them
+            for (const entry of legacyEntries) {
+                let skillId;
+                const existingSkill = skills.find(s => s.name === entry.skillName);
+                if (existingSkill) {
+                    skillId = existingSkill.id;
+                } else {
+                    const docRef = await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'skills'), {
+                        name: entry.skillName,
+                        category: entry.category,
+                        createdAt: serverTimestamp()
+                    });
+                    skillId = docRef.id;
+                }
+
+                // Add the session
+                await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'sessions'), {
+                    skillId,
+                    duration: entry.duration,
+                    location: 'Legacy Import',
+                    distraction: 'N/A',
+                    rating: 5,
+                    notes: entry.notes,
+                    isLegacy: true,
+                    createdAt: serverTimestamp() // In a real app we might backdate this
+                });
+            }
+            alert("History Imported Successfully!");
+        } catch (err) {
+            console.error(err);
+            alert("Error importing history");
+        }
+        setImporting(false);
+    }
+
+    return (
+        <div className="space-y-6 animate-in fade-in duration-500 max-w-2xl mx-auto">
+            <h2 className="text-2xl font-bold text-slate-800">Settings & Profile</h2>
+            
+            <Card className="p-6">
+                <h3 className="text-lg font-semibold text-slate-800 mb-4 flex items-center">
+                    <User size={20} className="mr-2 text-indigo-500" />
+                    Team Profile
+                </h3>
+                <div className="space-y-4">
+                    <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-1">Dog's Name</label>
+                        <input 
+                            type="text" 
+                            className="w-full p-2 border rounded-lg"
+                            value={editProfile.dogName}
+                            onChange={e => setEditProfile({...editProfile, dogName: e.target.value})}
+                            placeholder="e.g. Martini"
+                        />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-1">Breed</label>
+                        <input 
+                            type="text" 
+                            className="w-full p-2 border rounded-lg"
+                            value={editProfile.breed}
+                            onChange={e => setEditProfile({...editProfile, breed: e.target.value})}
+                            placeholder="e.g. Miniature Schnauzer"
+                        />
+                    </div>
+                    <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-1">Handler Name</label>
+                        <input 
+                            type="text" 
+                            className="w-full p-2 border rounded-lg"
+                            value={editProfile.handlerName}
+                            onChange={e => setEditProfile({...editProfile, handlerName: e.target.value})}
+                            placeholder="e.g. Carlos Martinez"
+                        />
+                    </div>
+                    <button 
+                        onClick={handleSave}
+                        disabled={saving}
+                        className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700"
+                    >
+                        {saving ? 'Saving...' : 'Save Profile'}
+                    </button>
+                </div>
+            </Card>
+
+            <Card className="p-6 border-indigo-200 bg-indigo-50">
+                <h3 className="text-lg font-semibold text-indigo-900 mb-2 flex items-center">
+                    <Shield size={20} className="mr-2" />
+                    Legacy Data Import
+                </h3>
+                <p className="text-sm text-indigo-700 mb-4">
+                    Based on your operational summary, you can import your 120+ existing hours (Obedience, Clinical, PA, Maintenance) in one click.
+                </p>
+                <button 
+                    onClick={importMartiniLegacy}
+                    disabled={importing}
+                    className="w-full bg-indigo-600 text-white px-4 py-3 rounded-lg hover:bg-indigo-700 shadow-sm flex justify-center items-center"
+                >
+                    {importing ? 'Importing...' : 'Import Martini\'s History (120 Hours)'}
+                </button>
+            </Card>
+
+            <div className="text-center pt-8 text-xs text-slate-400">
+                <p>App Version 1.2</p>
+                <p>Service Dog Tracker</p>
+            </div>
+        </div>
+    );
+  };
+
+  const HistoryView = () => (
+    <div className="space-y-6 animate-in fade-in duration-500">
+      <h2 className="text-2xl font-bold text-slate-800">Training History</h2>
+      
+      <div className="grid gap-4">
+        {sessions.map(session => (
+            <Card key={session.id} className={`p-4 ${session.isLegacy ? 'bg-slate-50 border-slate-200' : ''}`}>
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-4">
+                        <div className={`p-3 rounded-full shrink-0 ${
+                             session.isLegacy ? 'bg-slate-200 text-slate-600' :
+                             session.rating >= 4 ? 'bg-emerald-100 text-emerald-600' : 
+                             session.rating === 3 ? 'bg-amber-100 text-amber-600' : 
+                             'bg-red-100 text-red-600'
+                        }`}>
+                            {session.isLegacy ? <Shield size={20}/> : (session.rating >= 4 ? <CheckCircle size={20}/> : <AlertCircle size={20}/>)}
+                        </div>
+                        <div>
+                            <h3 className="font-semibold text-slate-800">{getSkillName(session.skillId)}</h3>
+                            <div className="text-sm text-slate-500 flex flex-wrap gap-x-4 gap-y-1 mt-1">
+                                <span className="flex items-center"><Calendar size={14} className="mr-1"/> {session.date.toLocaleDateString()} {session.isLegacy ? '(Legacy Import)' : session.date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                                <span className="flex items-center font-medium"><Clock size={14} className="mr-1"/> {Math.round(session.duration / 60) > 0 ? `${(session.duration/60).toFixed(1)} hrs` : `${session.duration} min`}</span>
+                                <span className="flex items-center"><MapPin size={14} className="mr-1"/> {session.location}</span>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div className="flex items-center gap-2 md:ml-auto">
+                        {!session.isLegacy && (
+                            <span className={`px-2 py-1 rounded text-xs font-medium border ${
+                                session.distraction === 'High' ? 'bg-red-50 text-red-700 border-red-200' :
+                                session.distraction === 'Medium' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                                'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}>
+                                {session.distraction} Distraction
+                            </span>
+                        )}
+                        <button 
+                            onClick={async () => {
+                                if(window.confirm("Delete this log?")) {
+                                    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'sessions', session.id));
+                                }
+                            }}
+                            className="text-slate-400 hover:text-red-500 p-2"
+                        >
+                            <Trash2 size={16} />
+                        </button>
+                    </div>
+                </div>
+                {session.notes && (
+                    <div className="mt-3 ml-14 p-3 bg-slate-50 rounded text-slate-700 text-sm border-l-4 border-indigo-200">
+                        {session.notes}
+                    </div>
+                )}
+                {session.mediaUrl && (
+                  <div className="mt-2 ml-14">
+                    <a 
+                      href={session.mediaUrl} 
+                      target="_blank" 
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center text-sm text-indigo-600 hover:text-indigo-800 font-medium"
+                    >
+                      <ImageIcon size={16} className="mr-1.5"/>
+                      View Attached Photo/Video
+                      <ExternalLink size={14} className="ml-1"/>
+                    </a>
+                  </div>
+                )}
+            </Card>
+        ))}
+        {sessions.length === 0 && (
+             <div className="text-center py-12 text-slate-400">
+                <p>No history found.</p>
+             </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // --- App Shell ---
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-20 md:pb-0">
+      {/* Top Navigation Bar */}
+      <nav className="bg-white border-b border-slate-200 sticky top-0 z-10 px-4 py-3 shadow-sm">
+        <div className="max-w-5xl mx-auto flex justify-between items-center">
+          <div className="flex items-center space-x-2">
+            <div className="bg-indigo-600 p-2 rounded-lg text-white">
+              <Dog size={24} />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <h1 className="text-xl font-bold text-slate-800 hidden md:block">Service Dog Tracker</h1>
+              <h1 className="text-xl font-bold text-slate-800 md:hidden">SD Tracker</h1>
+              <span className="text-xs text-slate-400 font-medium bg-slate-100 px-2 py-0.5 rounded-full">v1.2</span>
+            </div>
+          </div>
+          <div className="text-sm text-slate-500 hidden md:block">
+            {profile.handlerName ? `Handler: ${profile.handlerName}` : (user ? 'Cloud Sync Active' : 'Offline')}
+          </div>
+          <button onClick={() => setView('settings')} className="md:hidden text-slate-500">
+            <Settings size={24} />
+          </button>
+        </div>
+      </nav>
+
+      {/* Main Content Area */}
+      <main className="max-w-5xl mx-auto p-4 md:p-6">
+        {view === 'dashboard' && <DashboardView />}
+        {view === 'skills' && <SkillsView />}
+        {view === 'log' && <LogSessionView />}
+        {view === 'history' && <HistoryView />}
+        {view === 'settings' && <SettingsView />}
+      </main>
+
+      {/* Mobile/Bottom Navigation */}
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 p-2 md:hidden z-50">
+        <div className="flex justify-around items-center">
+          <button 
+            onClick={() => setView('dashboard')}
+            className={`p-2 rounded-lg flex flex-col items-center ${view === 'dashboard' ? 'text-indigo-600' : 'text-slate-400'}`}
+          >
+            <Activity size={24} />
+            <span className="text-xs mt-1">Stats</span>
+          </button>
+          <button 
+            onClick={() => setView('skills')}
+            className={`p-2 rounded-lg flex flex-col items-center ${view === 'skills' ? 'text-indigo-600' : 'text-slate-400'}`}
+          >
+            <BookOpen size={24} />
+            <span className="text-xs mt-1">Skills</span>
+          </button>
+           <button 
+            onClick={() => setView('log')}
+            className="p-3 bg-indigo-600 text-white rounded-full -mt-8 shadow-lg border-4 border-slate-50"
+          >
+            <Plus size={28} />
+          </button>
+          <button 
+            onClick={() => setView('history')}
+            className={`p-2 rounded-lg flex flex-col items-center ${view === 'history' ? 'text-indigo-600' : 'text-slate-400'}`}
+          >
+            <Clock size={24} />
+            <span className="text-xs mt-1">History</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop specific sub-nav if needed, but for now we put buttons in header or main view */}
+      <div className="hidden md:flex justify-center gap-8 mb-8">
+           <button 
+            onClick={() => setView('dashboard')}
+            className={`px-4 py-2 rounded-full font-medium transition-colors ${view === 'dashboard' ? 'bg-indigo-100 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            Dashboard
+          </button>
+          <button 
+            onClick={() => setView('skills')}
+            className={`px-4 py-2 rounded-full font-medium transition-colors ${view === 'skills' ? 'bg-indigo-100 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            Skills Library
+          </button>
+          <button 
+            onClick={() => setView('history')}
+            className={`px-4 py-2 rounded-full font-medium transition-colors ${view === 'history' ? 'bg-indigo-100 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            Session History
+          </button>
+           <button 
+            onClick={() => setView('settings')}
+            className={`px-4 py-2 rounded-full font-medium transition-colors ${view === 'settings' ? 'bg-indigo-100 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            Settings
+          </button>
+      </div>
+
+    </div>
+  );
+}
